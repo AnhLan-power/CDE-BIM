@@ -448,12 +448,16 @@ function renderQtoSummary() {
         <button id="qtoExportPdfBtn">📄 Xuất PDF</button>
       </div>
       <div class="actions" style="margin-top:6px;">
+        <button id="qtoExportEtaBtn" style="width:100%;" title="Xuất khối lượng theo đúng đơn vị định mức để nhập vào Dự toán Eta (File → Lấy Excel vào tiên lượng)">📤 Xuất cho Eta (nhập vào dự toán)</button>
+      </div>
+      <div class="actions" style="margin-top:6px;">
         <button id="qtoHideTakeoffBtn" title="Ẩn hết cấu kiện đã bóc tách — phần còn hiện là chưa tính, giúp soát sót">🙈 Hide Takeoff</button>
         <button id="qtoShowTakeoffBtn" title="Hiện lại toàn bộ mô hình">👁 Show Takeoff</button>
       </div>
     </div>`;
   document.getElementById("qtoExportExcelBtn").addEventListener("click", exportQtoExcel);
   document.getElementById("qtoExportPdfBtn").addEventListener("click", exportQtoPdf);
+  document.getElementById("qtoExportEtaBtn").addEventListener("click", exportQtoForEta);
   document.getElementById("qtoHideTakeoffBtn").addEventListener("click", hideTakeoffElements);
   document.getElementById("qtoShowTakeoffBtn").addEventListener("click", showTakeoffElements);
 }
@@ -517,6 +521,171 @@ function exportQtoExcel() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Bảng Tiên Lượng");
   XLSX.writeFile(wb, `BangTienLuong_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
+
+// =====================================================================
+// XUẤT KHỐI LƯỢNG CHO PHẦN MỀM DỰ TOÁN ETA
+// Eta có chức năng "Lấy Excel vào tiên lượng hiện tại": người dùng khai báo cột nào là Mã số công việc (MSCV),
+// Tên công việc, Đơn vị tính, Khối lượng và dòng bắt đầu; sau đó Eta tự tra định mức/đơn giá để ra vật liệu,
+// nhân công, máy. Vì vậy ở đây xuất đúng 4 cột đó (+ cột phụ để đối chiếu). File riêng của Eta (.etaxp…) không được
+// công bố nên KHÔNG tự sinh.
+//
+// ĐIỂM DỄ SAI NHẤT: khối lượng trong Eta là theo ĐƠN VỊ CỦA ĐỊNH MỨC. Công tác AF.86211 tính theo "100m2" thì
+// 114,04 m² phải nhập là 1,1404 (Eta hiển thị "114,04/100 = 1,14"). Xuất khối lượng thô sẽ lệch gấp 100 lần,
+// nên khối lượng được QUY ĐỔI theo đơn vị của mã hiệu trong thư viện định mức; không quy đổi được thì để ở sheet
+// "Cần xử lý" thay vì đoán.
+// =====================================================================
+
+const ETA_OUR_UNITS = {   // đơn vị bóc của app → (loại đại lượng, hệ số về đơn vị gốc)
+  m3: { dim: "volume", base: 1 }, m2: { dim: "area", base: 1 }, md: { dim: "length", base: 1 },
+  kg: { dim: "mass", base: 1 }, tan: { dim: "mass", base: 1000 }, cai: { dim: "count", base: 1 }, bo: { dim: "count", base: 1 },
+};
+const ETA_METRIC = {      // đơn vị định mức đo lường: ký hiệu → (loại, hệ số về đơn vị gốc m, m2, m3, kg)
+  km: { dim: "length", base: 1000 }, md: { dim: "length", base: 1 }, m: { dim: "length", base: 1 },
+  ha: { dim: "area", base: 10000 }, m2: { dim: "area", base: 1 }, m3: { dim: "volume", base: 1 },
+  "tấn": { dim: "mass", base: 1000 }, tan: { dim: "mass", base: 1000 }, "tạ": { dim: "mass", base: 100 }, kg: { dim: "mass", base: 1 },
+};
+const ETA_COUNT_WORDS = ["cái", "chiếc", "bộ", "cây", "tấm", "viên", "thanh", "tổ", "điểm", "vị trí", "hộ", "căn", "ô", "cọc", "hố", "giếng", "mối", "đoạn", "cặp", "bản", "lỗ", "cửa", "quả", "con", "cấu kiện", "mố", "trụ", "nhịp", "vỉ"];
+
+// Phân tích đơn vị của định mức: "100m2", "m3", "1000m3", "100 m²", "tấn", "100m2 sàn", "10 cái"…
+function parseNormUnit(raw) {
+  if (raw === null || raw === undefined) return null;
+  const t = String(raw).toLowerCase().replace(/²/g, "2").replace(/³/g, "3").replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  const mult = "^(\\d+(?:[.,]\\d+)?)?\\s*";
+  const num = (v) => (v === undefined ? 1 : Number(String(v).replace(",", ".")));
+  let m = t.match(new RegExp(mult + "(km|ha|md|m2|m3|m|kg|tấn|tan|tạ)(?![a-z0-9à-ỹ])\\s*(.*)$"));
+  if (m && num(m[1]) > 0) {
+    const u = ETA_METRIC[m[2]];
+    return { factor: num(m[1]), dim: u.dim, perUnit: num(m[1]) * u.base, token: m[2], raw: String(raw).trim() };
+  }
+  m = t.match(new RegExp(mult + "([a-zà-ỹ ]+)$"));
+  if (m && num(m[1]) > 0 && ETA_COUNT_WORDS.includes(m[2].trim())) {
+    return { factor: num(m[1]), dim: "count", perUnit: num(m[1]), token: m[2].trim(), raw: String(raw).trim() };
+  }
+  return null;
+}
+
+// Khối lượng bóc (đơn vị của app) → khối lượng theo đơn vị định mức. Trả {kl} hoặc {error, detail}.
+function etaConvertQuantity(rawQty, ourUnit, normUnitText) {
+  const our = ETA_OUR_UNITS[ourUnit];
+  if (!our) return { error: "unit_unknown", detail: `đơn vị bóc “${ourUnit}” không nhận dạng được` };
+  const norm = parseNormUnit(normUnitText);
+  if (!norm) return { error: "norm_unit_unrecognized", detail: `không nhận dạng được đơn vị định mức “${normUnitText}”` };
+  if (norm.dim !== our.dim) return { error: "dim_mismatch", detail: `bóc theo ${QTO_UNIT_LABELS[ourUnit] || ourUnit} nhưng định mức tính theo “${norm.raw}” (khác loại đại lượng)` };
+  const kl = (Number(rawQty) * our.base) / norm.perUnit;
+  return { kl: Math.round(kl * 1e4) / 1e4, factor: norm.perUnit / our.base, norm };
+}
+
+function etaFmt(n) { return Number(n).toLocaleString("vi-VN", { maximumFractionDigits: 4 }); }
+
+// Dựng nội dung các sheet (hàm thuần, kiểm thử được). unitsByCode: { MÃ_HOA: {unit, task_name} }
+function buildEtaSheets(items, unitsByCode, meta) {
+  const ready = [], issues = [], elemRows = [];
+  const order = Object.keys(QTO_CATEGORY_LABELS);
+  const sorted = items.slice().sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
+  for (const it of sorted) {
+    const code = String(it.norm_code || "").trim();
+    const groupLabel = QTO_CATEGORY_LABELS[it.category] || it.category;
+    const unitLabel = QTO_UNIT_LABELS[it.unit] || it.unit;
+    const base = { it, code, groupLabel, unitLabel };
+    const bad = (reason, hint) => issues.push({ ...base, reason, hint });
+    if (!(Number(it.quantity) > 0)) { bad("Khối lượng bằng 0 hoặc không hợp lệ", "Tính lại khối lượng cho công tác này"); continue; }
+    if (!code) { bad("Chưa có mã hiệu định mức", "Nhập mã hiệu rồi xuất lại (hoặc nhập tay trong Eta)"); continue; }
+    const lib = unitsByCode[code.toUpperCase()];
+    if (!lib) { bad(`Mã hiệu ${code} không có trong thư viện nên chưa biết đơn vị định mức`, "Kiểm tra lại mã, hoặc nhờ admin bổ sung mã vào thư viện rồi xuất lại"); continue; }
+    const conv = etaConvertQuantity(it.quantity, it.unit, lib.unit);
+    if (conv.error) { bad(conv.detail.charAt(0).toUpperCase() + conv.detail.slice(1), conv.error === "dim_mismatch" ? "Đổi đơn vị bóc cho khớp định mức (vd m³ ↔ m²) rồi xuất lại" : "Kiểm tra cột đơn vị của mã này trong thư viện định mức"); continue; }
+    const est = Number(it.estimated_count) || 0;
+    const els = Array.isArray(it.elements) ? it.elements : [];
+    // MSCV xuất ra là MÃ CHUẨN trong thư viện (viết hoa), không phải chuỗi người dùng đã gõ (vd "af.86211")
+    const canon = String(lib.norm_code || code).trim().toUpperCase();
+    const explain = conv.factor !== 1 ? `${etaFmt(it.quantity)} ${unitLabel} / ${etaFmt(conv.factor)} = ${etaFmt(conv.kl)}` : `${etaFmt(it.quantity)} ${unitLabel}`;
+    const notes = [];
+    if (est > 0) notes.push(`${Math.min(est, els.length || est)}/${els.length || est} cấu kiện dùng khối bao ước tính — nên kiểm lại`);
+    if (conv.factor !== 1) notes.push(`đã quy đổi theo đơn vị định mức ${conv.norm.raw}`);
+    ready.push({ ...base, code: canon, kl: conv.kl, normUnit: lib.unit, libName: lib.task_name || "", explain, note: notes.join("; "), est });
+    els.forEach((e) => elemRows.push([canon, it.name, e.globalId || e.global_id || e.id || "", e.name || "", Number(e.value) || 0, unitLabel, e.estimated ? "Có" : ""]));
+  }
+  for (const it of issues) (it.it.elements || []).forEach((e) => elemRows.push([it.code, it.it.name, e.globalId || e.global_id || e.id || "", e.name || "", Number(e.value) || 0, it.unitLabel, "(công tác cần xử lý)"]));
+
+  const H = ["STT", "MSCV (Mã hiệu)", "Tên công việc", "Đơn vị tính", "Khối lượng", "Diễn giải khối lượng", "Tên theo thư viện định mức", "Ghi chú"];
+  const row = (r, i, withGroup) => withGroup
+    ? [i + 1, r.code, r.it.name, r.normUnit, r.kl, r.explain, r.groupLabel, r.libName, r.note]
+    : [i + 1, r.code, r.it.name, r.normUnit, r.kl, r.explain, r.libName, r.note];
+  const sheets = [];
+  sheets.push({ name: "Tất cả", aoa: [[...H.slice(0, 6), "Nhóm", ...H.slice(6)], ...ready.map((r, i) => row(r, i, true))], widths: [6, 16, 52, 11, 12, 30, 16, 40, 40] });
+  for (const cat of order) {
+    const list = ready.filter((r) => r.it.category === cat);
+    if (list.length) sheets.push({ name: QTO_CATEGORY_LABELS[cat].slice(0, 31), aoa: [H, ...list.map((r, i) => row(r, i, false))], widths: [6, 16, 52, 11, 12, 30, 40, 40] });
+  }
+  sheets.push({
+    name: "Cần xử lý",
+    aoa: [["Nhóm", "Mã hiệu", "Tên công tác", "ĐVT bóc", "KL bóc", "Vấn đề", "Cách xử lý"], ...issues.map((x) => [x.groupLabel, x.code, x.it.name, x.unitLabel, Number(x.it.quantity) || 0, x.reason, x.hint])],
+    widths: [14, 14, 44, 10, 12, 60, 50],
+  });
+  sheets.push({ name: "Chi tiết cấu kiện", aoa: [["Mã hiệu", "Công tác", "GlobalId", "Tên cấu kiện", "Giá trị (ĐVT bóc)", "ĐVT bóc", "Ước tính"], ...elemRows], widths: [14, 40, 26, 40, 16, 10, 22] });
+  const guide = [
+    [`KHỐI LƯỢNG XUẤT CHO DỰ TOÁN ETA — ${meta.project || ""}`], [`Xuất ngày ${meta.date}`], [""],
+    ["Kết quả", `${ready.length} công tác sẵn sàng nhập Eta · ${issues.length} công tác cần xử lý (xem sheet “Cần xử lý”) · ${ready.filter((r) => r.est > 0).length} công tác có cấu kiện dùng khối lượng ước tính`], [""],
+    ["CÁCH NHẬP VÀO ETA"],
+    ["1", "Mở file dự toán trong Eta, vào đúng hạng mục cần nhập khối lượng."],
+    ["2", "Menu File → “Lấy Excel vào tiên lượng hiện tại” (tên chức năng có thể khác nhẹ tuỳ phiên bản Eta)."],
+    ["3", "Chọn file này và chọn sheet: một nhóm (Phần Thân, Điện Nước…) hoặc “Tất cả”."],
+    ["4", "Khai báo cột: Mã số công việc (MSCV) = cột B · Tên công việc = cột C · Đơn vị tính = cột D · Khối lượng = cột E · Dòng bắt đầu = 2."],
+    ["5", "Chọn tra lại theo bộ đơn giá/định mức đang dùng của dự án để Eta tự điền vật liệu, nhân công, máy thi công."],
+    ["6", "Kiểm tra vài dòng: khối lượng đã QUY ĐỔI theo đơn vị định mức (vd 114,04 m² với định mức “100m2” → 1,1404); cột F ghi cách tính."],
+    [""], ["LƯU Ý"],
+    ["•", "Mã hiệu phải trùng với mã trong bộ định mức/đơn giá bạn chọn trong Eta (có địa phương dùng mã khác hoặc thêm tiền tố)."],
+    ["•", "Khối lượng lấy từ mô hình BIM; cấu kiện không có thuộc tính khối lượng được ước tính theo khối bao (ghi ở cột Ghi chú) — cần kiểm lại."],
+  ];
+  sheets.unshift({ name: "Hướng dẫn nhập Eta", aoa: guide, widths: [10, 110] });
+  return { sheets, ready, issues };
+}
+
+async function etaLookupUnits(codes) {
+  const unique = [...new Set(codes.map((c) => String(c).trim().toUpperCase()).filter(Boolean))];
+  const out = {};
+  for (let i = 0; i < unique.length; i += 80) {
+    const part = unique.slice(i, i + 80);
+    const { data, error } = await sb.from("norm_code_library").select("norm_code, task_name, unit").in("norm_code", part);
+    if (error) throw new Error("Không đọc được thư viện mã hiệu: " + error.message);
+    (data || []).forEach((r) => { out[String(r.norm_code).trim().toUpperCase()] = r; });
+  }
+  return out;
+}
+
+async function exportQtoForEta() {
+  if (!qtoItems.length) return alert("Chưa có công tác nào để xuất.");
+  if (typeof XLSX === "undefined") return alert("Chưa nạp được thư viện Excel (SheetJS). Kiểm tra kết nối mạng rồi thử lại.");
+  const btn = document.getElementById("qtoExportEtaBtn");
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang chuẩn bị…"; }
+  try {
+    const units = await etaLookupUnits(qtoItems.map((i) => i.norm_code));
+    let projName = "";
+    try { const p = currentProjects.find((x) => x.project_id === activeProjectId); projName = p ? p.name : ""; } catch (e) { /* bỏ qua */ }
+    const date = new Date().toISOString().slice(0, 10);
+    const { sheets, ready, issues } = buildEtaSheets(qtoItems, units, { project: projName, date });
+    if (!ready.length) {
+      return alert(`Chưa có công tác nào xuất được cho Eta.\n\n${issues.slice(0, 6).map((x) => `• ${x.it.name}: ${x.reason}`).join("\n")}${issues.length > 6 ? `\n… và ${issues.length - 6} công tác khác (xem “Cần xử lý” khi xuất)` : ""}\n\nHãy nhập mã hiệu định mức cho các công tác rồi thử lại.`);
+    }
+    if (issues.length && !confirm(`Có ${ready.length} công tác sẵn sàng nhập Eta và ${issues.length} công tác CẦN XỬ LÝ (thiếu mã hiệu, lệch đơn vị…).\n\nCác công tác cần xử lý sẽ nằm ở sheet “Cần xử lý”, không có trong các sheet nhập Eta.\nVẫn xuất file?`)) return;
+    const wb = XLSX.utils.book_new();
+    for (const sh of sheets) {
+      const ws = XLSX.utils.aoa_to_sheet(sh.aoa);
+      ws["!cols"] = sh.widths.map((w) => ({ wch: w }));
+      XLSX.utils.book_append_sheet(wb, ws, sh.name);
+    }
+    const safe = (projName || "DuAn").replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "DuAn";
+    XLSX.writeFile(wb, `TienLuong_Eta_${safe}_${date}.xlsx`);
+  } catch (e) {
+    alert("Không xuất được file cho Eta: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+window.QtoEta = { parseNormUnit, etaConvertQuantity, buildEtaSheets, exportQtoForEta };   // phục vụ kiểm thử
 
 function exportQtoPdf() {
   if (qtoItems.length === 0) { alert("Chưa có dữ liệu."); return; }
