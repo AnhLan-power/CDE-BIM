@@ -608,15 +608,22 @@ function buildEtaSheets(items, unitsByCode, meta) {
   }
   for (const it of issues) (it.it.elements || []).forEach((e) => elemRows.push([it.code, it.it.name, e.globalId || e.global_id || e.id || "", e.name || "", Number(e.value) || 0, it.unitLabel, "(công tác cần xử lý)"]));
 
-  const H = ["STT", "MSCV (Mã hiệu)", "Tên công việc", "Đơn vị tính", "Khối lượng", "Diễn giải khối lượng", "Tên theo thư viện định mức", "Ghi chú"];
-  const row = (r, i, withGroup) => withGroup
-    ? [i + 1, r.code, r.it.name, r.normUnit, r.kl, r.explain, r.groupLabel, r.libName, r.note]
-    : [i + 1, r.code, r.it.name, r.normUnit, r.kl, r.explain, r.libName, r.note];
+  // Hộp thoại "Tùy chỉnh cột Excel cần lấy vào tiên lượng" của Eta (bản 3.1.3.40x) BẮT BUỘC khai báo cả cột đơn giá VL / NC / máy
+  // (dấu *), nên các cột này luôn có mặt và cố định ở F–I trên mọi sheet. App chưa có hao phí/giá chi tiết nên để 0:
+  // Eta sẽ tra lại theo bộ đơn giá đang chọn. Cột J trở đi chỉ để đối chiếu.
+  const H = ["STT", "MSCV (Mã hiệu)", "Tên công việc", "Đơn vị tính", "Khối lượng", "Đơn giá VL", "Đơn giá VL phụ", "Đơn giá NC", "Đơn giá máy",
+    "Diễn giải khối lượng", "Tên theo thư viện định mức", "Đơn giá trong app (tham khảo, theo ĐVT bóc)", "Ghi chú"];
+  const row = (r, i, withGroup) => {
+    const base = [i + 1, r.code, r.it.name, r.normUnit, r.kl, 0, 0, 0, 0, r.explain, r.libName,
+      r.it.unit_price === null || r.it.unit_price === undefined || r.it.unit_price === "" ? "" : Number(r.it.unit_price) || 0, r.note];
+    return withGroup ? [...base, r.groupLabel] : base;
+  };
+  const W = [6, 16, 52, 11, 12, 12, 14, 12, 12, 30, 40, 22, 40];
   const sheets = [];
-  sheets.push({ name: "Tất cả", aoa: [[...H.slice(0, 6), "Nhóm", ...H.slice(6)], ...ready.map((r, i) => row(r, i, true))], widths: [6, 16, 52, 11, 12, 30, 16, 40, 40] });
+  sheets.push({ name: "Tất cả", aoa: [[...H, "Nhóm"], ...ready.map((r, i) => row(r, i, true))], widths: [...W, 16] });
   for (const cat of order) {
     const list = ready.filter((r) => r.it.category === cat);
-    if (list.length) sheets.push({ name: QTO_CATEGORY_LABELS[cat].slice(0, 31), aoa: [H, ...list.map((r, i) => row(r, i, false))], widths: [6, 16, 52, 11, 12, 30, 40, 40] });
+    if (list.length) sheets.push({ name: QTO_CATEGORY_LABELS[cat].slice(0, 31), aoa: [H, ...list.map((r, i) => row(r, i, false))], widths: W });
   }
   sheets.push({
     name: "Cần xử lý",
@@ -628,12 +635,17 @@ function buildEtaSheets(items, unitsByCode, meta) {
     [`KHỐI LƯỢNG XUẤT CHO DỰ TOÁN ETA — ${meta.project || ""}`], [`Xuất ngày ${meta.date}`], [""],
     ["Kết quả", `${ready.length} công tác sẵn sàng nhập Eta · ${issues.length} công tác cần xử lý (xem sheet “Cần xử lý”) · ${ready.filter((r) => r.est > 0).length} công tác có cấu kiện dùng khối lượng ước tính`], [""],
     ["CÁCH NHẬP VÀO ETA"],
-    ["1", "Mở file dự toán trong Eta, vào đúng hạng mục cần nhập khối lượng."],
-    ["2", "Menu File → “Lấy Excel vào tiên lượng hiện tại” (tên chức năng có thể khác nhẹ tuỳ phiên bản Eta)."],
-    ["3", "Chọn file này và chọn sheet: một nhóm (Phần Thân, Điện Nước…) hoặc “Tất cả”."],
-    ["4", "Khai báo cột: Mã số công việc (MSCV) = cột B · Tên công việc = cột C · Đơn vị tính = cột D · Khối lượng = cột E · Dòng bắt đầu = 2."],
-    ["5", "Chọn tra lại theo bộ đơn giá/định mức đang dùng của dự án để Eta tự điền vật liệu, nhân công, máy thi công."],
-    ["6", "Kiểm tra vài dòng: khối lượng đã QUY ĐỔI theo đơn vị định mức (vd 114,04 m² với định mức “100m2” → 1,1404); cột F ghi cách tính."],
+    ["1", "Mở file dự toán trong Eta; chọn sẵn bộ đơn giá/định mức của dự án (Tỉnh/TP, nút “Chọn đơn giá”) và đứng đúng hạng mục cần nhập."],
+    ["2", "Menu File → “Lấy excel vào tiên lượng hiện tại” (tên có thể khác nhẹ tuỳ phiên bản), chọn file này và chọn sheet: một nhóm (Phần Thân, Điện Nước…) hoặc “Tất cả”."],
+    ["3", "Trong hộp thoại “Tùy chỉnh cột Excel cần lấy vào tiên lượng”, điền: Mã CV = B · Tên CV = C · Đơn vị = D · Khối lượng = E · Đơn giá VL = F · Đơn giá NC = H · Đơn giá máy = I · (Đơn giá VL phụ = G, có thể để trống) · Dòng bắt đầu lấy dữ liệu = 2."],
+    ["", "Các cột đơn giá F, G, H, I trong file này để 0 vì app chưa có giá chi tiết — Eta sẽ tra lại ở bước sau."],
+    ["4", "Bấm Đồng ý. Khi Eta đã đọc được dữ liệu, nó hỏi “Tra lại” hoặc “giữ nguyên dữ liệu gốc”: chọn TRA LẠI để Eta tự điền vật liệu, nhân công, máy thi công theo bộ đơn giá đang chọn."],
+    ["5", "Kiểm tra vài dòng: khối lượng đã QUY ĐỔI theo đơn vị định mức (vd 114,04 m² với định mức “100m2” → 1,1404); cột J ghi cách tính."],
+    [""], ["NẾU BẤM ĐỒNG Ý MÀ KHÔNG THẤY GÌ — KIỂM TRA LẦN LƯỢT"],
+    ["a", "Dự án trong Eta đã chọn bộ đơn giá/định mức chưa, và con trỏ đang ở đúng hạng mục? Mã hiệu phải có trong bộ đơn giá đó (thử một mã quen thuộc như AF.11111)."],
+    ["b", "Mọi ô có dấu (*) trong hộp thoại đã điền chữ cái cột, và dòng bắt đầu = 2 (dòng 1 là tiêu đề)."],
+    ["c", "Đã chọn đúng sheet có dữ liệu (không phải sheet “Hướng dẫn”, “Cần xử lý”, “Chi tiết cấu kiện”)."],
+    ["d", "Kiểm tra hộp thoại bằng chính file do Eta xuất ra: File → xuất Excel vài công tác rồi lấy lại bằng đúng hộp thoại này; nếu được, gửi file đó để chỉnh bố cục xuất cho khớp hoàn toàn với Eta."],
     [""], ["LƯU Ý"],
     ["•", "Mã hiệu phải trùng với mã trong bộ định mức/đơn giá bạn chọn trong Eta (có địa phương dùng mã khác hoặc thêm tiền tố)."],
     ["•", "Khối lượng lấy từ mô hình BIM; cấu kiện không có thuộc tính khối lượng được ước tính theo khối bao (ghi ở cột Ghi chú) — cần kiểm lại."],
