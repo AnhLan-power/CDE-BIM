@@ -33,7 +33,7 @@ function injectQtoUI() {
     <div style="font-size:10px;color:#888;background:#fff8e1;padding:6px 8px;border-radius:6px;margin-bottom:8px;">
       ⚠️ Chỉ trích xuất khối lượng từ mô hình. Mã hiệu/đơn giá theo Định mức dự toán XD Việt Nam cần tự tra cứu, không nhúng sẵn.
     </div>
-    <div id="qtoNoProjectMsg" style="color:#999;padding:8px 0;">Vào panel 📁 CDE, chọn dự án trước đã.</div>
+    <div id="qtoNoProjectMsg" style="color:#999;padding:8px 0;">Vào panel 📁 Dự Án, chọn dự án trước đã.</div>
     <div id="qtoContent" style="display:none;">
       <div id="qtoLibraryBox"></div>
       <div class="cde-status-tabs" id="qtoCategoryTabs"></div>
@@ -395,11 +395,15 @@ function renderQtoList() {
   items.forEach(it => {
     const card = document.createElement("div");
     card.className = "cde-file-card";
-    const thanhTien = it.quantity * it.unit_price;
+    const cost = qtoCost(it);
+    const costLine = cost.source === "eta"
+      ? `${Number(it.quantity).toFixed(2)} ${QTO_UNIT_LABELS[it.unit]} · <span title="Kết quả từ Eta">Eta</span>: VL ${formatVND(cost.vl)} · NC ${formatVND(cost.nc)} · Máy ${formatVND(cost.may)} = <b>${formatVND(cost.total)}</b>
+         ${cost.stale ? `<br>⚠️ Khối lượng đã đổi sau khi nhập Eta (${Number(it.eta_app_qty).toFixed(2)} → ${Number(it.quantity).toFixed(2)}): thành tiền đang quy theo tỉ lệ — nên xuất lại cho Eta` : ""}`
+      : `${Number(it.quantity).toFixed(2)} ${QTO_UNIT_LABELS[it.unit]} × ${formatVND(it.unit_price)} = <b>${formatVND(cost.total)}</b>`;
     card.innerHTML = `
-      <div class="fname">${it.name} ${it.norm_code ? `<span style="color:#888;font-weight:400;">(${it.norm_code})</span>` : ""}</div>
+      <div class="fname">${escQ(it.name)} ${it.norm_code ? `<span style="color:#888;font-weight:400;">(${escQ(it.norm_code)})</span>` : ""}</div>
       <div class="meta">
-        ${it.quantity.toFixed(2)} ${QTO_UNIT_LABELS[it.unit]} × ${formatVND(it.unit_price)} = <b>${formatVND(thanhTien)}</b>
+        ${costLine}
         ${it.estimated_count > 0 ? `<br>⚠️ ${it.estimated_count} cấu kiện dùng khối bao ước tính (không có Pset thật)` : ""}
       </div>
       <div class="actions" id="qtoActions_${it.id}"></div>`;
@@ -427,11 +431,23 @@ function renderQtoSummary() {
   if (qtoItems.length === 0) { box.innerHTML = ""; return; }
 
   const byCategory = {};
+  const split = { vl: 0, nc: 0, may: 0, eta: 0, stale: 0 };
   qtoItems.forEach(it => {
     if (!byCategory[it.category]) byCategory[it.category] = 0;
-    byCategory[it.category] += it.quantity * it.unit_price;
+    const c = qtoCost(it);
+    byCategory[it.category] += c.total;
+    if (c.source === "eta") { split.vl += c.vl; split.nc += c.nc; split.may += c.may; split.eta++; if (c.stale) split.stale++; }
   });
   const grandTotal = Object.values(byCategory).reduce((s, v) => s + v, 0);
+  const splitHtml = split.eta ? `
+      <div style="font-size:11px;margin:6px 0;padding:6px;background:#f6f8fa;border-radius:6px;">
+        <div style="font-weight:600;">Theo kết quả Eta (${split.eta}/${qtoItems.length} công tác)</div>
+        <div style="display:flex;justify-content:space-between;"><span>Vật liệu</span><b>${formatVND(split.vl)}</b></div>
+        <div style="display:flex;justify-content:space-between;"><span>Nhân công</span><b>${formatVND(split.nc)}</b></div>
+        <div style="display:flex;justify-content:space-between;"><span>Máy thi công</span><b>${formatVND(split.may)}</b></div>
+        ${qtoItems.length - split.eta > 0 ? `<div style="color:#8a4b00;">${qtoItems.length - split.eta} công tác chưa có kết quả Eta — tính theo đơn giá nhập tay</div>` : ""}
+        ${split.stale ? `<div style="color:#c5221f;">⚠️ ${split.stale} công tác đã đổi khối lượng sau khi nhập Eta</div>` : ""}
+      </div>` : "";
 
   const rows = Object.entries(byCategory).map(([cat, total]) => `
     <div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid #f0f0f0;">
@@ -442,6 +458,7 @@ function renderQtoSummary() {
     <div class="cde-file-card">
       <div class="fname">📊 Tổng hợp toàn dự án (${qtoItems.length} công tác)</div>
       <div style="font-size:16px;font-weight:700;color:#0275d8;text-align:center;margin:8px 0;">${formatVND(grandTotal)}</div>
+      ${splitHtml}
       <div style="font-size:11px;">${rows}</div>
       <div class="actions" style="margin-top:8px;">
         <button id="qtoExportExcelBtn">📥 Xuất Excel</button>
@@ -451,6 +468,9 @@ function renderQtoSummary() {
         <button id="qtoExportEtaBtn" style="width:100%;" title="Xuất khối lượng theo đúng đơn vị định mức để nhập vào Dự toán Eta (File → Lấy Excel vào tiên lượng)">📤 Xuất cho Eta (nhập vào dự toán)</button>
       </div>
       <div class="actions" style="margin-top:6px;">
+        <button id="qtoImportEtaBtn" style="width:100%;" title="Nhập lại file Excel xuất từ Eta để nhận vật liệu, nhân công, máy theo từng mã hiệu">📥 Nhập kết quả từ Eta (VL · NC · Máy)</button>
+      </div>
+      <div class="actions" style="margin-top:6px;">
         <button id="qtoHideTakeoffBtn" title="Ẩn hết cấu kiện đã bóc tách — phần còn hiện là chưa tính, giúp soát sót">🙈 Hide Takeoff</button>
         <button id="qtoShowTakeoffBtn" title="Hiện lại toàn bộ mô hình">👁 Show Takeoff</button>
       </div>
@@ -458,6 +478,7 @@ function renderQtoSummary() {
   document.getElementById("qtoExportExcelBtn").addEventListener("click", exportQtoExcel);
   document.getElementById("qtoExportPdfBtn").addEventListener("click", exportQtoPdf);
   document.getElementById("qtoExportEtaBtn").addEventListener("click", exportQtoForEta);
+  document.getElementById("qtoImportEtaBtn").addEventListener("click", openEtaImport);
   document.getElementById("qtoHideTakeoffBtn").addEventListener("click", hideTakeoffElements);
   document.getElementById("qtoShowTakeoffBtn").addEventListener("click", showTakeoffElements);
 }
@@ -495,32 +516,41 @@ function showTakeoffElements() {
 function exportQtoExcel() {
   if (qtoItems.length === 0) { alert("Chưa có dữ liệu."); return; }
 
+  // Thành tiền dùng CÙNG cách tính với màn hình: kết quả Eta (VL/NC/Máy) nếu đã nhập, không thì khối lượng × đơn giá nhập tay
+  const hasEta = qtoItems.some((it) => qtoCost(it).source === "eta");
+  const blank = { "STT": "", "Mã hiệu": "", "Tên công tác": "", "Đơn vị": "", "Khối lượng": "", "Đơn giá": "", ...(hasEta ? { "Vật liệu": "", "Nhân công": "", "Máy": "", "Nguồn giá": "" } : {}), "Thành tiền": "" };
   const rows = [];
   let stt = 1;
   Object.keys(QTO_CATEGORY_LABELS).forEach(cat => {
     const items = qtoItems.filter(it => it.category === cat);
     if (items.length === 0) return;
-    rows.push({ "STT": "", "Mã hiệu": "", "Tên công tác": QTO_CATEGORY_LABELS[cat].toUpperCase(), "Đơn vị": "", "Khối lượng": "", "Đơn giá": "", "Thành tiền": "" });
+    rows.push({ ...blank, "Tên công tác": QTO_CATEGORY_LABELS[cat].toUpperCase() });
     items.forEach(it => {
+      const c = qtoCost(it), qty = Number(it.quantity) || 0;
       rows.push({
         "STT": stt++,
         "Mã hiệu": it.norm_code || "",
         "Tên công tác": it.name,
         "Đơn vị": QTO_UNIT_LABELS[it.unit],
-        "Khối lượng": Number(it.quantity.toFixed(3)),
-        "Đơn giá": it.unit_price,
-        "Thành tiền": Number((it.quantity * it.unit_price).toFixed(0))
+        "Khối lượng": Number(qty.toFixed(3)),
+        "Đơn giá": c.source === "eta" ? (qty > 0 ? Math.round(c.total / qty) : 0) : it.unit_price,
+        ...(hasEta ? c.source === "eta"
+          ? { "Vật liệu": Math.round(c.vl), "Nhân công": Math.round(c.nc), "Máy": Math.round(c.may), "Nguồn giá": "Eta" }
+          : { "Vật liệu": "", "Nhân công": "", "Máy": "", "Nguồn giá": "Nhập tay" } : {}),
+        "Thành tiền": Number(c.total.toFixed(0))
       });
     });
   });
 
-  const grandTotal = qtoItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
-  rows.push({ "STT": "", "Mã hiệu": "", "Tên công tác": "TỔNG CỘNG", "Đơn vị": "", "Khối lượng": "", "Đơn giá": "", "Thành tiền": Number(grandTotal.toFixed(0)) });
+  const grandTotal = qtoItems.reduce((s, it) => s + qtoCost(it).total, 0);
+  const etaSum = qtoItems.reduce((a, it) => { const c = qtoCost(it); if (c.source === "eta") { a.vl += c.vl; a.nc += c.nc; a.may += c.may; } return a; }, { vl: 0, nc: 0, may: 0 });
+  rows.push({ ...blank, "Tên công tác": "TỔNG CỘNG", ...(hasEta ? { "Vật liệu": Math.round(etaSum.vl), "Nhân công": Math.round(etaSum.nc), "Máy": Math.round(etaSum.may) } : {}), "Thành tiền": Number(grandTotal.toFixed(0)) });
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Bảng Tiên Lượng");
   XLSX.writeFile(wb, `BangTienLuong_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
+
 
 // =====================================================================
 // XUẤT KHỐI LƯỢNG CHO PHẦN MỀM DỰ TOÁN ETA
@@ -697,40 +727,300 @@ async function exportQtoForEta() {
   }
 }
 
-window.QtoEta = { parseNormUnit, etaConvertQuantity, buildEtaSheets, exportQtoForEta };   // phục vụ kiểm thử
+// =====================================================================
+// NHẬP NGƯỢC KẾT QUẢ TỪ ETA: vật liệu / nhân công / máy theo từng MSCV
+// Sau khi Eta tra lại đơn giá, người dùng xuất tiên lượng ra Excel (đơn giá và thành tiền Vật liệu / Nhân công / Máy)
+// rồi nhập lại ở đây. Mỗi dòng Eta được ghép với công tác trong app theo MÃ HIỆU (MSCV); nếu một mã dùng ở nhiều công tác
+// thì ghép theo thứ tự (cùng thứ tự lúc xuất cho Eta). Không đoán bố cục: tự nhận dạng tiêu đề, và luôn cho chỉnh cột tay.
+// =====================================================================
+function escQ(v) {
+  return String(v === null || v === undefined ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function etaNorm(s) {   // bỏ dấu tiếng Việt, hạ chữ thường, gộp khoảng trắng — để nhận tiêu đề dù viết hoa/thường/có dấu hay không
+  return String(s === null || s === undefined ? "" : s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/\s+/g, " ").trim();
+}
+// Số trong Excel: kiểu số thì giữ nguyên; kiểu chữ thì hiểu cách viết Việt Nam ("4.944.726" = 4944726; "0,1783" = 0.1783)
+function etaNumber(v) {
+  if (typeof v === "number") return isFinite(v) ? v : NaN;
+  if (v === null || v === undefined) return NaN;
+  const t = String(v).replace(/[\s\u00a0]/g, "");
+  if (!t) return NaN;
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) return Number(t.replace(/\./g, "").replace(",", "."));
+  if (/^-?\d+,\d+$/.test(t)) return Number(t.replace(",", "."));
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  return NaN;
+}
+function etaColLetter(i) { let n = i + 1, s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function etaColIndex(letters) {
+  const t = String(letters || "").trim().toUpperCase();
+  if (!/^[A-Z]{1,3}$/.test(t)) return -1;
+  let n = 0; for (const ch of t) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+// Nhận dạng bố cục bảng tiên lượng Eta xuất ra. Tiêu đề thường 2 tầng: "Đơn giá" / "Thành tiền" (ô gộp) ở tầng trên,
+// "Vật liệu" / "Nhân công" / "Máy" ở tầng dưới. Trả null nếu không thấy cột MSCV.
+function etaDetectLayout(aoa) {
+  const scan = Math.min(aoa.length, 40);
+  let hr = -1, cMscv = -1;
+  const MS = ["mscv", "ma so cong viec", "ma cv", "ma hieu", "ma hieu dinh muc", "mscv (ma hieu)"];
+  for (let r = 0; r < scan && hr < 0; r++) {
+    const row = aoa[r] || [];
+    for (let c = 0; c < row.length; c++) if (MS.includes(etaNorm(row[c]))) { hr = r; cMscv = c; break; }
+  }
+  if (hr < 0) return null;
+  const cols = { mscv: cMscv, name: -1, unit: -1, kl: -1, pVl: -1, pNc: -1, pMay: -1, aVl: -1, aNc: -1, aMay: -1 };
+  const top = aoa[hr] || [], sub = aoa[hr + 1] || [];
+  const width = Math.max(top.length, sub.length);
+  for (const row of [top, sub]) {
+    row.forEach((cell, c) => {
+      const t = etaNorm(cell); if (!t) return;
+      if (cols.name < 0 && /^ten cong (viec|tac)/.test(t)) cols.name = c;
+      else if (cols.unit < 0 && (t === "don vi" || t === "don vi tinh" || t === "dvt")) cols.unit = c;
+      else if (cols.kl < 0 && t === "khoi luong") cols.kl = c;
+    });
+  }
+  const groupOf = (c) => { for (let k = c; k >= 0; k--) { const t = etaNorm(top[k]); if (t) return t; } return ""; };   // ô gộp: nhãn nằm ở cột đầu của nhóm
+  const comp = (t) => (/\bvl phu\b|vat lieu phu/.test(t) ? "" : /vat lieu|^vl$/.test(t) ? "Vl" : /nhan cong|^nc$/.test(t) ? "Nc" : /^may( thi cong)?$|^may\b/.test(t) ? "May" : "");
+  for (let c = 0; c < width; c++) {
+    const st = etaNorm(sub[c]), tt = etaNorm(top[c]);
+    let kind = "", cp = "";
+    if (st && comp(st)) { const g = groupOf(c); kind = /thanh tien/.test(g) ? "a" : /don gia/.test(g) ? "p" : ""; cp = comp(st); }
+    if (!kind) {   // tiêu đề 1 tầng: "Đơn giá vật liệu", "Thành tiền nhân công"
+      for (const t of [tt, st]) { if (!t) continue; const k = /thanh tien/.test(t) ? "a" : /don gia/.test(t) ? "p" : ""; if (k && comp(t.replace(/thanh tien|don gia/, "").trim())) { kind = k; cp = comp(t.replace(/thanh tien|don gia/, "").trim()); break; } }
+    }
+    if (kind && cp && cols[kind + cp] < 0) cols[kind + cp] = c;
+  }
+  return { headerRow: hr, startRow: hr + 1, cols };
+}
+
+// Đọc các dòng công tác: có MSCV và khối lượng hợp lệ. Dòng diễn giải ("11,2/100 = 0,112"), dòng cộng hạng mục... không có
+// MSCV hoặc khối lượng nên tự bị bỏ qua. Thiếu thành tiền thì tính = khối lượng × đơn giá.
+function etaReadRows(aoa, layout) {
+  const rows = [], c = layout.cols;
+  const cell = (row, i) => (i >= 0 ? row[i] : undefined);
+  for (let r = layout.startRow; r < aoa.length; r++) {
+    const row = aoa[r] || [];
+    const raw = cell(row, c.mscv);
+    const mscv = raw === null || raw === undefined ? "" : String(raw).trim();
+    if (!mscv || etaNorm(mscv) === "mscv") continue;
+    const kl = etaNumber(cell(row, c.kl));
+    if (!(kl >= 0)) continue;
+    const n = (i) => { const v = etaNumber(cell(row, i)); return isFinite(v) ? v : NaN; };
+    const z = (v) => (isFinite(v) ? v : 0);
+    const pVl = n(c.pVl), pNc = n(c.pNc), pMay = n(c.pMay);
+    const fill = (a, p) => (isFinite(a) ? a : isFinite(p) ? Math.round(kl * p) : 0);
+    rows.push({
+      rowNo: r + 1, mscv, name: c.name >= 0 && row[c.name] != null ? String(row[c.name]).trim() : "", unit: c.unit >= 0 && row[c.unit] != null ? String(row[c.unit]).trim() : "",
+      kl, pVl: z(pVl), pNc: z(pNc), pMay: z(pMay), aVl: fill(n(c.aVl), pVl), aNc: fill(n(c.aNc), pNc), aMay: fill(n(c.aMay), pMay),
+    });
+  }
+  return rows;
+}
+
+// Ghép dòng Eta ↔ công tác của app theo mã hiệu; trùng mã thì theo thứ tự (đúng thứ tự lúc xuất cho Eta).
+function etaMatch(rows, items, unitsByCode, groupFilter) {
+  const order = Object.keys(QTO_CATEGORY_LABELS);
+  const pool = items.slice().sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category)).filter((i) => !groupFilter || i.category === groupFilter);
+  const byCode = new Map();
+  pool.forEach((it) => { const k = String(it.norm_code || "").trim().toUpperCase(); if (!k) return; if (!byCode.has(k)) byCode.set(k, []); byCode.get(k).push(it); });
+  const used = new Map(), matches = [], unmatchedRows = [], usedIds = new Set();
+  for (const row of rows) {
+    const key = row.mscv.trim().toUpperCase(), list = byCode.get(key) || [], idx = used.get(key) || 0;
+    if (idx >= list.length) { unmatchedRows.push({ row, reason: list.length ? `Eta có nhiều dòng ${row.mscv} hơn số công tác ${row.mscv} trong ${groupFilter ? "nhóm này" : "dự án"} (${list.length})` : `Không có công tác nào mang mã ${row.mscv}${groupFilter ? " trong nhóm đã chọn" : ""}` }); continue; }
+    const item = list[idx]; used.set(key, idx + 1); usedIds.add(item.id);
+    const lib = unitsByCode[key]; let expected = null, klWarn = false;
+    if (lib) { const cv = etaConvertQuantity(item.quantity, item.unit, lib.unit); if (!cv.error) { expected = cv.kl; klWarn = Math.abs(row.kl - cv.kl) > Math.max(0.0005, 0.005 * cv.kl); } }
+    matches.push({ row, item, expected, klWarn });
+  }
+  return { matches, unmatchedRows, unmatchedItems: pool.filter((i) => !usedIds.has(i.id)) };
+}
+
+// Chi phí 1 công tác: ưu tiên kết quả Eta (VL/NC/Máy). Khối lượng trong app đổi sau lúc nhập thì quy tỉ lệ và đánh dấu lỗi thời.
+function qtoCost(it) {
+  const hasEta = it.eta_imported_at && (it.eta_amount_vl != null || it.eta_amount_nc != null || it.eta_amount_may != null);
+  if (hasEta) {
+    const base = Number(it.eta_app_qty) > 0 ? Number(it.eta_app_qty) : Number(it.quantity);
+    const ratio = base > 0 ? Number(it.quantity) / base : 1;
+    const vl = (Number(it.eta_amount_vl) || 0) * ratio, nc = (Number(it.eta_amount_nc) || 0) * ratio, may = (Number(it.eta_amount_may) || 0) * ratio;
+    return { source: "eta", vl, nc, may, total: vl + nc + may, stale: Math.abs(ratio - 1) > 0.005 };
+  }
+  return { source: "manual", vl: 0, nc: 0, may: 0, total: (Number(it.quantity) || 0) * (Number(it.unit_price) || 0), stale: false };
+}
+
+// ---------- hộp thoại nhập kết quả Eta ----------
+let etaDlg = null;
+const ETA_FIELDS = [["mscv", "MSCV", true], ["name", "Tên CV", false], ["unit", "Đơn vị", false], ["kl", "Khối lượng", true],
+  ["pVl", "ĐG Vật liệu", false], ["pNc", "ĐG Nhân công", false], ["pMay", "ĐG Máy", false], ["aVl", "TT Vật liệu", false], ["aNc", "TT Nhân công", false], ["aMay", "TT Máy", false]];
+
+function openEtaImport() {
+  if (!canEditQto()) return alert("Vai trò của bạn không được nhập kết quả Eta (cần Author trở lên).");
+  if (!qtoItems.length) return alert("Chưa có công tác nào trong dự án để ghép kết quả.");
+  if (typeof XLSX === "undefined") return alert("Chưa nạp được thư viện Excel (SheetJS). Kiểm tra kết nối mạng rồi thử lại.");
+  etaDlg = { fileName: "", wb: null, sheet: "", aoa: null, letters: {}, startRow: 2, group: "", rows: null, res: null, units: null, msg: "", err: false, busy: false, note: "" };
+  renderEtaDlg();
+}
+function closeEtaDlg() { const o = document.getElementById("qtoEtaOverlay"); if (o) o.remove(); etaDlg = null; }
+
+function etaSetLettersFromLayout(layout) {
+  etaDlg.letters = {}; ETA_FIELDS.forEach(([k]) => { etaDlg.letters[k] = layout && layout.cols[k] >= 0 ? etaColLetter(layout.cols[k]) : ""; });
+  etaDlg.startRow = layout ? layout.startRow + 1 : 2;
+}
+
+async function etaLoadSheet(name) {
+  const d = etaDlg; d.sheet = name; d.rows = null; d.res = null; d.msg = ""; d.err = false;
+  d.aoa = XLSX.utils.sheet_to_json(d.wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: true });
+  const layout = etaDetectLayout(d.aoa);
+  etaSetLettersFromLayout(layout);
+  d.note = layout ? `Tự nhận dạng: tiêu đề ở dòng ${layout.headerRow + 1}, dữ liệu bắt đầu dòng ${layout.startRow + 1}.` : "Không tự nhận dạng được tiêu đề (không thấy cột MSCV) — hãy nhập chữ cái cột bên dưới.";
+  if (layout) await etaAnalyze();
+}
+
+async function etaAnalyze() {
+  const d = etaDlg; d.err = false; d.msg = "";
+  const idx = {}; ETA_FIELDS.forEach(([k]) => { idx[k] = etaColIndex(d.letters[k]); });
+  if (idx.mscv < 0 || idx.kl < 0) { d.err = true; d.msg = "Cần khai báo ít nhất cột MSCV và cột Khối lượng."; d.rows = null; d.res = null; return; }
+  const hasPrice = idx.pVl >= 0 || idx.pNc >= 0 || idx.pMay >= 0 || idx.aVl >= 0 || idx.aNc >= 0 || idx.aMay >= 0;
+  if (!hasPrice) { d.err = true; d.msg = "Chưa có cột đơn giá hoặc thành tiền nào (Vật liệu / Nhân công / Máy) — không có gì để nhập."; d.rows = null; d.res = null; return; }
+  const start = Number(d.startRow) - 1;
+  if (!Number.isInteger(start) || start < 0) { d.err = true; d.msg = "Dòng bắt đầu không hợp lệ."; return; }
+  d.rows = etaReadRows(d.aoa, { startRow: start, cols: idx });
+  if (!d.units) { try { d.units = await etaLookupUnits(qtoItems.map((i) => i.norm_code)); } catch (e) { d.units = {}; } }
+  d.res = etaMatch(d.rows, qtoItems, d.units, d.group);
+  if (!d.rows.length) { d.err = true; d.msg = "Không đọc được dòng công tác nào (cần có MSCV và khối lượng). Kiểm tra lại chữ cái cột và dòng bắt đầu."; }
+}
+
+function renderEtaDlg() {
+  let o = document.getElementById("qtoEtaOverlay");
+  if (!etaDlg) { if (o) o.remove(); return; }
+  if (!o) {
+    o = document.createElement("div"); o.id = "qtoEtaOverlay";
+    o.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2200;display:flex;align-items:flex-start;justify-content:center;padding:30px 10px;overflow:auto;";
+    document.body.appendChild(o);
+    o.addEventListener("click", onEtaDlgClick); o.addEventListener("change", onEtaDlgChange); o.addEventListener("input", onEtaDlgInput);
+  }
+  const d = etaDlg; const fmt = (n) => formatVND(n).replace(/\s?đ$/, "");
+  let h = `<div style="background:#fff;border-radius:10px;max-width:1000px;width:100%;padding:16px;font-size:12px;box-shadow:0 8px 30px rgba(0,0,0,.3);">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><b style="font-size:14px;">📥 Nhập kết quả từ Eta (vật liệu · nhân công · máy)</b><button data-act="close" style="cursor:pointer;">✕</button></div>
+    <div style="color:#555;margin-bottom:8px;">Trong Eta xuất tiên lượng ra Excel (sau khi đã tra lại đơn giá), rồi chọn file ở đây. Mỗi dòng Eta được ghép với công tác trong app theo <b>mã hiệu (MSCV)</b>; bạn xem trước kết quả rồi mới áp dụng.</div>
+    <div style="margin-bottom:8px;"><input type="file" id="etaFileInput" accept=".xlsx,.xls">${d.wb ? ` <label>Sheet <select data-f="sheet">${d.wb.SheetNames.map((n) => `<option ${n === d.sheet ? "selected" : ""}>${escQ(n)}</option>`).join("")}</select></label>` : ""}
+      ${d.busy ? " ⏳ Đang xử lý…" : ""}</div>`;
+  if (d.aoa) {
+    h += `<div style="background:#f6f8fa;border:1px solid #d7dee8;border-radius:6px;padding:8px;margin-bottom:8px;">
+      <div style="color:#555;margin-bottom:4px;">${escQ(d.note)} Chữ cái cột có thể sửa nếu nhận sai:</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">${ETA_FIELDS.map(([k, label, req]) => `<label>${label}${req ? "*" : ""} <input data-f="letter" data-k="${k}" value="${escQ(d.letters[k] || "")}" maxlength="3" style="width:34px;text-transform:uppercase;text-align:center;"></label>`).join("")}
+        <label>Dòng bắt đầu <input data-f="startRow" value="${escQ(d.startRow)}" style="width:38px;text-align:center;"></label></div>
+      <div style="margin-top:6px;"><label>Chỉ ghép với nhóm <select data-f="group"><option value="">Tất cả nhóm</option>${Object.entries(QTO_CATEGORY_LABELS).map(([k, v]) => `<option value="${k}" ${d.group === k ? "selected" : ""}>${escQ(v)}</option>`).join("")}</select></label>
+        <button data-act="analyze" style="margin-left:8px;">🔄 Phân tích lại</button></div></div>`;
+  }
+  if (d.msg) h += `<div style="color:${d.err ? "#c5221f" : "#188038"};margin-bottom:8px;white-space:pre-line;">${d.err ? "❌ " : ""}${escQ(d.msg)}</div>`;
+  if (d.res && d.rows && d.rows.length) {
+    const R = d.res, sum = (k) => R.matches.reduce((s, m) => s + (Number(m.row[k]) || 0), 0), warn = R.matches.filter((m) => m.klWarn).length;
+    h += `<div style="margin-bottom:6px;"><b>${R.matches.length}</b> dòng ghép được · <b style="color:${R.unmatchedRows.length ? "#c5221f" : "#188038"};">${R.unmatchedRows.length}</b> dòng Eta không ghép được · <b>${R.unmatchedItems.length}</b> công tác chưa có kết quả${warn ? ` · <b style="color:#e37400;">⚠️ ${warn} dòng lệch khối lượng</b>` : ""}</div>
+      <div style="margin-bottom:6px;">Tổng sẽ nhập: Vật liệu <b>${fmt(sum("aVl"))}</b> · Nhân công <b>${fmt(sum("aNc"))}</b> · Máy <b>${fmt(sum("aMay"))}</b> = <b style="color:#0275d8;">${fmt(sum("aVl") + sum("aNc") + sum("aMay"))} đ</b></div>
+      <div style="max-height:260px;overflow:auto;border:1px solid #e3e6ea;"><table style="width:100%;border-collapse:collapse;font-size:11px;"><thead style="position:sticky;top:0;background:#f1f3f5;"><tr>
+        ${["Dòng", "MSCV", "Tên công việc (Eta)", "KL Eta", "KL app (quy đổi)", "Vật liệu", "Nhân công", "Máy", "→ Công tác trong app"].map((t) => `<th style="text-align:left;padding:4px;">${t}</th>`).join("")}</tr></thead><tbody>
+        ${R.matches.slice(0, 300).map((m) => `<tr style="border-top:1px solid #eee;${m.klWarn ? "background:#fff7e6;" : ""}"><td style="padding:3px;">${m.row.rowNo}</td><td style="padding:3px;">${escQ(m.row.mscv)}</td><td style="padding:3px;">${escQ(m.row.name)}</td>
+          <td style="padding:3px;">${m.row.kl}</td><td style="padding:3px;">${m.expected === null ? "—" : m.expected}${m.klWarn ? " ⚠️" : ""}</td><td style="padding:3px;text-align:right;">${fmt(m.row.aVl)}</td><td style="padding:3px;text-align:right;">${fmt(m.row.aNc)}</td><td style="padding:3px;text-align:right;">${fmt(m.row.aMay)}</td>
+          <td style="padding:3px;">${escQ(m.item.name)} <span style="color:#999;">(${escQ(QTO_CATEGORY_LABELS[m.item.category] || m.item.category)})</span></td></tr>`).join("")}</tbody></table></div>
+      ${R.matches.length > 300 ? `<div style="color:#777;">… hiển thị 300 dòng đầu; vẫn nhập đủ ${R.matches.length} dòng.</div>` : ""}
+      ${R.unmatchedRows.length ? `<details style="margin-top:6px;" open><summary style="cursor:pointer;color:#c5221f;">${R.unmatchedRows.length} dòng Eta không ghép được</summary>${R.unmatchedRows.slice(0, 50).map((u) => `<div>• dòng ${u.row.rowNo} · ${escQ(u.row.mscv)} · ${escQ(u.row.name)} — <i>${escQ(u.reason)}</i></div>`).join("")}</details>` : ""}
+      ${R.unmatchedItems.length ? `<details style="margin-top:6px;"><summary style="cursor:pointer;color:#8a4b00;">${R.unmatchedItems.length} công tác trong app chưa có kết quả</summary>${R.unmatchedItems.slice(0, 50).map((i) => `<div>• ${escQ(i.name)} (${escQ(i.norm_code || "chưa có mã hiệu")})</div>`).join("")}</details>` : ""}
+      ${warn ? `<div style="color:#8a4b00;margin-top:6px;">⚠️ Dòng nền cam: khối lượng trong Eta khác khối lượng app đã quy đổi (có thể đã sửa tay trong Eta hoặc khối lượng đã đổi sau khi xuất). Thành tiền vẫn lấy theo Eta.</div>` : ""}`;
+  }
+  h += `<div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap;">
+      <button data-act="apply" ${d.res && d.res.matches.length && !d.busy ? "" : "disabled"} style="background:#1a73e8;color:#fff;border:none;border-radius:5px;padding:6px 14px;cursor:pointer;">✅ Áp dụng${d.res ? ` ${d.res.matches.length} công tác` : ""}</button>
+      <button data-act="close" style="padding:6px 12px;cursor:pointer;">Đóng</button>
+      <button data-act="clear" style="margin-left:auto;color:#c5221f;padding:6px 12px;cursor:pointer;" title="Xoá toàn bộ kết quả Eta đã nhập của dự án để nhập lại từ đầu">🗑 Xoá kết quả Eta đã nhập</button></div></div>`;
+  o.innerHTML = h;
+}
+
+async function onEtaDlgChange(e) {
+  const t = e.target, d = etaDlg; if (!d) return;
+  try {
+    if (t.id === "etaFileInput") {
+      const f = t.files && t.files[0]; if (!f) return;
+      d.busy = true; d.fileName = f.name; renderEtaDlg();
+      d.wb = XLSX.read(await f.arrayBuffer(), { type: "array" }); d.units = null;
+      // chọn sheet có thể nhận dạng được tiêu đề, ưu tiên sheet nhiều dòng công tác nhất
+      let best = d.wb.SheetNames[0], bestN = -1;
+      for (const n of d.wb.SheetNames) { const a = XLSX.utils.sheet_to_json(d.wb.Sheets[n], { header: 1, raw: true, defval: null }); const l = etaDetectLayout(a); if (l) { const k = etaReadRows(a, l).length; if (k > bestN) { best = n; bestN = k; } } }
+      await etaLoadSheet(best); d.busy = false; renderEtaDlg(); return;
+    }
+    if (t.dataset.f === "sheet") { d.busy = true; renderEtaDlg(); await etaLoadSheet(t.value); d.busy = false; renderEtaDlg(); return; }
+    if (t.dataset.f === "group") { d.group = t.value; if (d.rows) d.res = etaMatch(d.rows, qtoItems, d.units || {}, d.group); renderEtaDlg(); }
+  } catch (err) { d.busy = false; d.err = true; d.msg = "Không đọc được file: " + err.message; renderEtaDlg(); }
+}
+function onEtaDlgInput(e) {
+  const t = e.target, d = etaDlg; if (!d) return;
+  if (t.dataset.f === "letter") d.letters[t.dataset.k] = t.value.toUpperCase();
+  else if (t.dataset.f === "startRow") d.startRow = t.value;
+}
+async function onEtaDlgClick(e) {
+  const b = e.target.closest ? e.target.closest("[data-act]") : null; const d = etaDlg; if (!b || !d) return;
+  const act = b.dataset.act;
+  try {
+    if (act === "close") return closeEtaDlg();
+    if (act === "analyze") { d.busy = true; renderEtaDlg(); await etaAnalyze(); d.busy = false; return renderEtaDlg(); }
+    if (act === "clear") {
+      if (!confirm("Xoá TOÀN BỘ kết quả Eta (vật liệu, nhân công, máy) đã nhập cho dự án này?\nKhối lượng và công tác không bị xoá; sau đó có thể nhập lại từ file Eta.")) return;
+      const { data, error } = await sb.rpc("qto_clear_eta", { p_project_id: activeProjectId });
+      if (error) { d.err = true; d.msg = "Không xoá được: " + error.message; return renderEtaDlg(); }
+      await loadQtoItems(); renderQtoList(); renderQtoSummary();
+      d.err = false; d.msg = `✅ Đã xoá kết quả Eta của ${data} công tác.`; return renderEtaDlg();
+    }
+    if (act === "apply") {
+      if (!d.res || !d.res.matches.length) return;
+      const payload = d.res.matches.map((m) => ({ id: m.item.id, kl: m.row.kl, price_vl: m.row.pVl, price_nc: m.row.pNc, price_may: m.row.pMay, amount_vl: m.row.aVl, amount_nc: m.row.aNc, amount_may: m.row.aMay, app_qty: Number(m.item.quantity) }));
+      d.busy = true; renderEtaDlg();
+      const { data, error } = await sb.rpc("qto_apply_eta", { p_project_id: activeProjectId, p_rows: payload, p_source: d.fileName });
+      d.busy = false;
+      if (error) { d.err = true; d.msg = /qto_apply_eta|schema cache|could not find/i.test(error.message) ? "Chưa chạy SQL migration_qto_eta.sql nên chưa lưu được kết quả Eta." : "Không lưu được: " + error.message; return renderEtaDlg(); }
+      await loadQtoItems(); renderQtoList(); renderQtoSummary();
+      d.err = data !== payload.length;
+      d.msg = data === payload.length ? `✅ Đã nhập kết quả Eta cho ${data} công tác.` : `Chỉ cập nhật được ${data}/${payload.length} công tác (số còn lại không thuộc dự án này hoặc đã bị xoá).`;
+      d.res = null; return renderEtaDlg();
+    }
+  } catch (err) { d.busy = false; d.err = true; d.msg = err.message; renderEtaDlg(); }
+}
+
+window.QtoEta = { parseNormUnit, etaConvertQuantity, buildEtaSheets, exportQtoForEta, etaNumber, etaNorm, etaColLetter, etaColIndex, etaDetectLayout, etaReadRows, etaMatch, qtoCost, openEtaImport };   // phục vụ kiểm thử
 
 function exportQtoPdf() {
   if (qtoItems.length === 0) { alert("Chưa có dữ liệu."); return; }
 
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: "landscape" });
-  const grandTotal = qtoItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
+  const grandTotal = qtoItems.reduce((s, it) => s + qtoCost(it).total, 0);
+  const hasEta = qtoItems.some((it) => qtoCost(it).source === "eta");
+  const vnd = (n) => Math.round(n).toLocaleString("vi-VN");
 
   doc.setFontSize(16);
   doc.text("Bảng Tiên Lượng / Bóc Tách Khối Lượng", 14, 15);
   doc.setFontSize(10);
   doc.text(`Ngày xuất: ${new Date().toLocaleString("vi-VN")}  ·  Tổng cộng: ${formatVND(grandTotal)}`, 14, 22);
   doc.setFontSize(8);
-  doc.text("Lưu ý: mã hiệu/đơn giá do người dùng tự nhập, cần đối chiếu Định mức dự toán XD Việt Nam hiện hành.", 14, 27);
+  doc.text(hasEta ? "Lưu ý: công tác có kết quả Eta lấy vật liệu/nhân công/máy từ Dự toán Eta; công tác còn lại tính theo đơn giá nhập tay (cột Vật liệu/Nhân công/Máy để trống)."
+                  : "Lưu ý: mã hiệu/đơn giá do người dùng tự nhập, cần đối chiếu Định mức dự toán XD Việt Nam hiện hành.", 14, 27);
 
   const body = [];
   let stt = 1;
   Object.keys(QTO_CATEGORY_LABELS).forEach(cat => {
     const items = qtoItems.filter(it => it.category === cat);
     if (items.length === 0) return;
-    body.push([{ content: QTO_CATEGORY_LABELS[cat].toUpperCase(), colSpan: 6, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } }]);
+    body.push([{ content: QTO_CATEGORY_LABELS[cat].toUpperCase(), colSpan: hasEta ? 9 : 7, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } }]);
     items.forEach(it => {
-      body.push([
-        stt++, it.norm_code || "", it.name + (it.estimated_count > 0 ? " (*)" : ""),
-        QTO_UNIT_LABELS[it.unit], it.quantity.toFixed(2),
-        it.unit_price.toLocaleString("vi-VN"), (it.quantity * it.unit_price).toLocaleString("vi-VN")
-      ]);
+      const c = qtoCost(it), qty = Number(it.quantity) || 0;
+      const head = [stt++, it.norm_code || "", it.name + (it.estimated_count > 0 ? " (*)" : ""), QTO_UNIT_LABELS[it.unit], qty.toFixed(2)];
+      if (hasEta) body.push([...head, c.source === "eta" ? vnd(c.vl) : "", c.source === "eta" ? vnd(c.nc) : "", c.source === "eta" ? vnd(c.may) : "", vnd(c.total)]);
+      else body.push([...head, (Number(it.unit_price) || 0).toLocaleString("vi-VN"), vnd(c.total)]);
     });
   });
 
   doc.autoTable({
     startY: 32,
-    head: [["STT", "Mã hiệu", "Tên công tác", "Đơn vị", "Khối lượng", "Đơn giá", "Thành tiền"]],
+    head: [hasEta ? ["STT", "Mã hiệu", "Tên công tác", "Đơn vị", "Khối lượng", "Vật liệu", "Nhân công", "Máy", "Thành tiền"]
+                  : ["STT", "Mã hiệu", "Tên công tác", "Đơn vị", "Khối lượng", "Đơn giá", "Thành tiền"]],
     body,
     styles: { fontSize: 8 }
   });
