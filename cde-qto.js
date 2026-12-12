@@ -40,8 +40,13 @@ function injectQtoUI() {
       <div id="qtoAddBox"></div>
       <div id="qtoListBox"></div>
       <div id="qtoSummaryBox"></div>
+      <div id="qtoElemBox"></div>
     </div>`;
   document.body.appendChild(panel);
+  panel.addEventListener("click", (e) => {   // nút 🎯 trong bảng theo cấu kiện: chọn và bay tới cấu kiện trong 3D
+    const b = e.target.closest ? e.target.closest("[data-qto-sel]") : null;
+    if (b) qtoSelectElement(b.dataset.qtoSel, b.dataset.qtoGid);
+  });
 }
 
 /* ---------------------------------------------------------------------
@@ -407,11 +412,16 @@ function renderQtoList() {
       (resLines.length ? `<details style="margin-top:4px;"><summary style="cursor:pointer;color:#1a73e8;">Hao phí chi tiết (${resLines.length} dòng)</summary>
         <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:10px;margin-top:3px;"><thead><tr style="background:#f1f3f5;text-align:left;"><th>Loại</th><th>Mã</th><th>Tên</th><th>ĐV</th><th title="Hao phí trên 1 ĐVT của công tác">Định mức</th><th>Tổng SL</th><th>Thành tiền</th></tr></thead><tbody>
         ${resLines.map((l) => `<tr style="border-top:1px solid #eee;"><td>${KLAB[l.kind] || ""}</td><td>${escQ(l.code)}</td><td>${escQ(l.name)}</td><td>${escQ(l.unit)}</td><td>${fq(l.norm)}${l.pct ? "%" : ""}${Number(l.coef) !== 1 ? ` ×${fq(l.coef)}` : ""}</td><td>${l.qty === null ? "—" : fq(l.qty)}</td><td style="text-align:right;">${formatVND(l.total)}</td></tr>`).join("")}</tbody></table></div></details>` : "");
+    const erows = qtoElementRows(it);
+    const elemHtml = erows.length ? `<details style="margin-top:4px;"><summary style="cursor:pointer;color:#1a73e8;">Theo cấu kiện (${erows.length})</summary>
+      <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:10px;margin-top:3px;"><thead><tr style="background:#f1f3f5;text-align:left;"><th></th><th>Cấu kiện</th><th>Khối lượng</th><th>Tỉ lệ</th>${cost.source === "eta" ? "<th>VL</th><th>NC</th><th>Máy</th>" : ""}<th>Thành tiền</th></tr></thead><tbody>
+      ${erows.slice(0, 100).map((r) => `<tr style="border-top:1px solid #eee;"><td><span data-qto-sel="${escQ(r.el.id || "")}" data-qto-gid="${escQ(r.el.globalId || "")}" style="cursor:pointer;" title="Chọn cấu kiện này trong mô hình 3D">🎯</span></td><td>${escQ(r.el.name || r.el.id)}${r.el.estimated ? ' <span title="Khối lượng ước tính theo khối bao">⚠️</span>' : ""}</td><td>${fq(Number(r.el.value) || 0)}</td><td>${(r.share * 100).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}%${r.equal ? " (chia đều)" : ""}</td>${cost.source === "eta" ? `<td style="text-align:right;">${formatVND(r.vl)}</td><td style="text-align:right;">${formatVND(r.nc)}</td><td style="text-align:right;">${formatVND(r.may)}</td>` : ""}<td style="text-align:right;">${formatVND(r.total)}</td></tr>`).join("")}</tbody></table></div>${erows.length > 100 ? `<div style="color:#777;">… hiển thị 100/${erows.length} cấu kiện; xuất Excel để xem đủ.</div>` : ""}</details>` : "";
     card.innerHTML = `
       <div class="fname">${escQ(it.name)} ${it.norm_code ? `<span style="color:#888;font-weight:400;">(${escQ(it.norm_code)})</span>` : ""}</div>
       <div class="meta">
         ${costLine}
         ${resHtml}
+        ${elemHtml}
         ${it.estimated_count > 0 ? `<br>⚠️ ${it.estimated_count} cấu kiện dùng khối bao ước tính (không có Pset thật)` : ""}
       </div>
       <div class="actions" id="qtoActions_${it.id}"></div>`;
@@ -491,6 +501,7 @@ function renderQtoSummary() {
   document.getElementById("qtoExportEtaBtn").addEventListener("click", exportQtoForEta);
   document.getElementById("qtoImportEtaBtn").addEventListener("click", openEtaImport);
   const resBtn = document.getElementById("qtoResSummaryBtn"); if (resBtn) resBtn.addEventListener("click", openResourceSummary);
+  renderQtoElementBox();
   document.getElementById("qtoHideTakeoffBtn").addEventListener("click", hideTakeoffElements);
   document.getElementById("qtoShowTakeoffBtn").addEventListener("click", showTakeoffElements);
 }
@@ -1157,8 +1168,130 @@ async function onEtaDlgClick(e) {
   } catch (err) { d.busy = false; d.err = true; d.msg = err.message; renderEtaDlg(); }
 }
 
-// ---------- Tổng hợp vật tư / nhân công / máy toàn dự án ----------
 const RES_SECTIONS = [["VL", "I. VẬT LIỆU"], ["NC", "II. NHÂN CÔNG"], ["M", "III. MÁY THI CÔNG"]];
+
+// =====================================================================
+// VẬT TƯ THEO TỪNG CẤU KIỆN
+// Hao phí được tính cho cả công tác; mỗi công tác lưu danh sách cấu kiện nguồn với phần khối lượng của từng cấu kiện
+// (cùng đơn vị với công tác). Vật tư/nhân công/máy của một cấu kiện = của công tác × (khối lượng cấu kiện / tổng khối lượng
+// các cấu kiện trong công tác). Cộng mọi cấu kiện lại phải ra đúng tổng hợp toàn dự án (có test đối chiếu).
+// Nếu mọi cấu kiện đều khối lượng 0 (thiếu Pset và khối bao) thì chia đều, và đánh dấu để người dùng biết.
+// =====================================================================
+function qtoElementShares(it) {
+  const els = Array.isArray(it.elements) ? it.elements : [];
+  if (!els.length) return [];
+  const val = (e) => (Number(e.value) > 0 ? Number(e.value) : 0);
+  const total = els.reduce((t, e) => t + val(e), 0);
+  return els.map((e) => ({ el: e, share: total > 0 ? val(e) / total : 1 / els.length, equal: !(total > 0) }));
+}
+const qtoElKeyHit = (keys, e) => keys.has(e.id) || (e.globalId && keys.has(e.globalId));
+
+// Nhu cầu của một nhóm cấu kiện (sel = [{id, globalId, name}]): theo từng công tác + gộp theo mã vật tư
+function qtoElementNeeds(items, sel) {
+  const keys = new Set(); sel.forEach((x) => { if (x.id) keys.add(x.id); if (x.globalId) keys.add(x.globalId); });
+  const per = [], groups = { VL: new Map(), NC: new Map(), M: new Map() }, totals = { vl: 0, nc: 0, may: 0, full: 0, fullN: 0, total: 0 };
+  const hit = new Set(); let estimated = 0, equal = 0, noRes = 0;
+  for (const it of items) {
+    const m = qtoElementShares(it).filter((x) => qtoElKeyHit(keys, x.el)); if (!m.length) continue;
+    const share = m.reduce((t, x) => t + x.share, 0);
+    m.forEach((x) => { hit.add(x.el.globalId || x.el.id); if (x.el.estimated) estimated++; if (x.equal) equal++; });
+    const c = qtoCost(it), lines = qtoResourceLines(it).map((l) => ({ ...l, qty: l.qty === null ? null : l.qty * share, total: l.total * share }));
+    const cost = { source: c.source, vl: c.vl * share, nc: c.nc * share, may: c.may * share, total: c.total * share, full: c.full == null ? null : c.full * share, stale: c.stale };
+    per.push({ item: it, share, elements: m.map((x) => x.el), cost, lines });
+    totals.total += cost.total; if (c.source === "eta") { totals.vl += cost.vl; totals.nc += cost.nc; totals.may += cost.may; }
+    if (cost.full !== null) { totals.full += cost.full; totals.fullN++; }
+    if (!lines.length) noRes++;
+    for (const l of lines) {
+      const key = `${l.code}|${l.unit}`; let g = groups[l.kind].get(key);
+      if (!g) { g = { kind: l.kind, code: l.code, name: l.name, unit: l.unit, pct: !!l.pct, qty: 0, total: 0 }; groups[l.kind].set(key, g); }
+      g.total += l.total; if (l.qty !== null) g.qty += l.qty;
+    }
+  }
+  const list = (k) => [...groups[k].values()].sort((a, b) => a.code.localeCompare(b.code));
+  const unassigned = sel.filter((x) => !hit.has(x.globalId || x.id) && !hit.has(x.id));
+  return { per, VL: list("VL"), NC: list("NC"), M: list("M"), totals, matched: hit.size, unassigned, estimated, equal, noRes };
+}
+
+// Từng cấu kiện của một công tác với phần chi phí được chia (dùng cho bảng trong thẻ công tác)
+function qtoElementRows(it) {
+  const c = qtoCost(it);
+  return qtoElementShares(it).map((x) => ({ el: x.el, share: x.share, equal: x.equal, vl: c.vl * x.share, nc: c.nc * x.share, may: c.may * x.share, total: c.total * x.share, full: c.full == null ? null : c.full * x.share }));
+}
+
+// Cấu kiện đang chọn trong khung nhìn 3D: chọn đơn lẻ (scene.selectedObjectIds) hợp với chế độ "Chọn Nhiều"
+function qtoCurrentSelection() {
+  if (typeof viewer === "undefined" || !viewer || !viewer.scene) return [];
+  const ids = new Set(viewer.scene.selectedObjectIds || []);
+  if (window.multiSelectedIds && window.multiSelectedIds.forEach) window.multiSelectedIds.forEach((id) => ids.add(id));
+  return [...ids].map((id) => { const en = viewer.scene.objects && viewer.scene.objects[id]; return { id, globalId: (en && en.originalSystemId) || id, name: (en && en.name) || id }; });
+}
+
+// Chọn một cấu kiện trong 3D và bay tới (nút 🎯 trong bảng theo cấu kiện)
+function qtoSelectElement(id, globalId) {
+  if (typeof viewer === "undefined" || !viewer.scene) return false;
+  const sc = viewer.scene; let en = sc.objects[id];
+  if (!en && globalId) { const hit = (sc.objectIds || []).find((oid) => sc.objects[oid] && sc.objects[oid].originalSystemId === globalId); if (hit) { en = sc.objects[hit]; id = hit; } }
+  if (!en) { if (typeof showToast === "function") showToast("Cấu kiện này không còn trong mô hình đang mở.", "error"); return false; }
+  if (window.multiSelectedIds && window.multiSelectedIds.clear) window.multiSelectedIds.clear();
+  sc.setObjectsSelected(sc.selectedObjectIds || [], false); sc.setObjectsSelected([id], true);
+  if (viewer.cameraFlight && (en.aabb || en.worldAABB)) viewer.cameraFlight.flyTo({ aabb: en.aabb || en.worldAABB, duration: 0.6 });
+  return true;
+}
+
+// ---------- Khung "Vật tư theo cấu kiện đang chọn" trong panel ----------
+let qtoElemKey = null;
+function renderQtoElementBox() {
+  const box = document.getElementById("qtoElemBox"); if (!box) return;
+  const sel = qtoCurrentSelection(), key = sel.map((x) => x.id).sort().join("|"), keepOpen = box.querySelector("details") ? box.querySelector("details").open : true;
+  qtoElemKey = key;
+  const head = (open, inner) => `<details ${open ? "open" : ""} style="margin-top:10px;border:1px solid #d7dee8;border-radius:8px;padding:6px 8px;"><summary style="cursor:pointer;font-weight:700;">🔎 Vật tư theo cấu kiện đang chọn${sel.length ? ` <span style="font-weight:400;color:#666;">(${sel.length} cấu kiện)</span>` : ""}</summary>${inner}</details>`;
+  if (!sel.length) { box.innerHTML = head(keepOpen, `<div style="color:#888;padding:6px 0;">Bấm chọn một cấu kiện trên mô hình (hoặc dùng “Chọn Nhiều”) để xem vật tư, nhân công, máy tương ứng — chia theo tỉ lệ khối lượng của cấu kiện trong công tác.</div>`); return; }
+  const N = qtoElementNeeds(qtoItems, sel), fq = (n) => Number(n).toLocaleString("vi-VN", { maximumFractionDigits: 4 });
+  if (!N.per.length) { box.innerHTML = head(keepOpen, `<div style="color:#8a4b00;padding:6px 0;">${sel.length} cấu kiện đang chọn chưa thuộc công tác bóc khối lượng nào.</div>`); return; }
+  const sect = ([k, title]) => (N[k].length ? `<div style="font-weight:600;margin:6px 0 2px;">${title}</div><table style="width:100%;border-collapse:collapse;font-size:10px;"><thead><tr style="background:#f1f3f5;text-align:left;"><th>Mã</th><th>Tên</th><th>ĐV</th><th style="text-align:right;">Số lượng</th><th style="text-align:right;">Thành tiền</th></tr></thead><tbody>
+      ${N[k].map((g) => `<tr style="border-top:1px solid #eee;"><td>${escQ(g.code)}</td><td>${escQ(g.name)}</td><td>${escQ(g.unit)}</td><td style="text-align:right;">${g.pct ? "—" : fq(g.qty)}</td><td style="text-align:right;">${formatVND(g.total)}</td></tr>`).join("")}</tbody></table>` : "");
+  const T = N.totals;
+  box.innerHTML = head(keepOpen, `
+    <div style="margin:4px 0;color:#555;">${N.matched}/${sel.length} cấu kiện thuộc <b>${N.per.length}</b> công tác${N.unassigned.length ? ` · <span style="color:#8a4b00;">${N.unassigned.length} cấu kiện chưa thuộc công tác nào</span>` : ""}</div>
+    ${N.per.slice(0, 20).map((p) => `<div style="border-top:1px solid #eee;padding:3px 0;"><b>${escQ(p.item.name)}</b> <span style="color:#888;">${p.item.norm_code ? "(" + escQ(p.item.norm_code) + ")" : ""}</span><div style="color:#666;">${p.elements.length} cấu kiện · chiếm ${(p.share * 100).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}% khối lượng công tác (${fq(p.share * (Number(p.item.quantity) || 0))}/${fq(Number(p.item.quantity) || 0)} ${escQ(QTO_UNIT_LABELS[p.item.unit] || p.item.unit)}) · ${p.cost.source === "eta" ? `VL ${formatVND(p.cost.vl)} · NC ${formatVND(p.cost.nc)} · Máy ${formatVND(p.cost.may)} = ` : "theo đơn giá nhập tay: "}<b>${formatVND(p.cost.total)}</b>${!p.lines.length ? ` <span style="color:#8a4b00;">(chưa có hao phí chi tiết)</span>` : ""}</div></div>`).join("")}
+    ${N.per.length > 20 ? `<div style="color:#777;">… và ${N.per.length - 20} công tác khác (xuất Excel để xem đủ).</div>` : ""}
+    ${T.total ? `<div style="margin-top:6px;padding:6px;background:#f6f8fa;border-radius:6px;"><b>Chi phí trực tiếp: ${formatVND(T.total)}</b>${T.fullN ? `<div>Tổng dự toán Eta (chia theo tỉ lệ): <b>${formatVND(T.full)}</b></div>` : ""}</div>` : ""}
+    ${RES_SECTIONS.map(sect).join("")}
+    ${N.estimated ? `<div style="color:#8a4b00;margin-top:4px;">⚠️ ${N.estimated} cấu kiện dùng khối lượng ước tính theo khối bao — vật tư chia theo đó nên chỉ mang tính tham khảo.</div>` : ""}
+    ${N.equal ? `<div style="color:#8a4b00;">⚠️ ${N.equal} cấu kiện thuộc công tác không có khối lượng riêng — đang chia đều.</div>` : ""}
+    <div style="margin-top:6px;"><button id="qtoElemExportBtn" style="width:100%;">📥 Xuất Excel vật tư của cấu kiện đang chọn</button></div>`);
+  const eb = document.getElementById("qtoElemExportBtn"); if (eb) eb.addEventListener("click", () => exportElementResources("sel"));
+}
+function qtoElementTick() {
+  const panel = document.getElementById("qtoPanel");
+  if (!panel || panel.style.display === "none" || !document.getElementById("qtoElemBox")) return;
+  const sel = qtoCurrentSelection(), key = sel.map((x) => x.id).sort().join("|");
+  if (key !== qtoElemKey) renderQtoElementBox();
+}
+
+// Excel: vật tư theo từng cấu kiện × từng dòng hao phí. mode "sel" = cấu kiện đang chọn, "all" = toàn dự án
+function exportElementResources(mode) {
+  if (typeof XLSX === "undefined") return alert("Chưa nạp được thư viện Excel (SheetJS).");
+  const sel = mode === "sel" ? qtoCurrentSelection() : null, keys = sel ? new Set(sel.flatMap((x) => [x.id, x.globalId].filter(Boolean))) : null;
+  const order = Object.keys(QTO_CATEGORY_LABELS), KL = { VL: "Vật liệu", NC: "Nhân công", M: "Máy" };
+  const rows = [["Nhóm", "Công tác", "Mã CV", "Cấu kiện", "GlobalId", "Khối lượng cấu kiện", "ĐVT bóc", "Tỉ lệ trong công tác", "Ước tính", "Loại", "Mã VT", "Tên vật tư", "ĐV", "Số lượng", "Thành tiền"]];
+  let nEl = 0;
+  qtoItems.slice().sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category)).forEach((it) => {
+    const lines = qtoResourceLines(it), unit = QTO_UNIT_LABELS[it.unit] || it.unit;
+    qtoElementShares(it).forEach((x) => {
+      if (keys && !qtoElKeyHit(keys, x.el)) return; nEl++;
+      const base = [QTO_CATEGORY_LABELS[it.category] || it.category, it.name, it.norm_code || "", x.el.name || "", x.el.globalId || x.el.id || "", Number((Number(x.el.value) || 0).toFixed(4)), unit, Number(x.share.toFixed(6)), x.el.estimated ? "Có" : ""];
+      if (!lines.length) rows.push([...base, "", "", "(chưa có hao phí chi tiết)", "", "", Math.round(qtoCost(it).total * x.share)]);
+      lines.forEach((l) => rows.push([...base, KL[l.kind], l.code, l.name, l.unit, l.qty === null ? "" : Number((l.qty * x.share).toFixed(4)), Math.round(l.total * x.share)]));
+    });
+  });
+  if (!nEl) return alert(mode === "sel" ? "Các cấu kiện đang chọn chưa thuộc công tác nào." : "Chưa có cấu kiện nào trong các công tác.");
+  const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = [{ wch: 12 }, { wch: 36 }, { wch: 11 }, { wch: 28 }, { wch: 24 }, { wch: 12 }, { wch: 8 }, { wch: 10 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 40 }, { wch: 7 }, { wch: 12 }, { wch: 14 }];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Vật tư theo cấu kiện");
+  XLSX.writeFile(wb, `VatTuTheoCauKien_${mode === "sel" ? "DangChon" : "ToanDuAn"}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+// ---------- Tổng hợp vật tư / nhân công / máy toàn dự án ----------
 function openResourceSummary() {
   const S = qtoResourceSummary(qtoItems);
   if (!S.items) return alert("Chưa có công tác nào có hao phí chi tiết. Hãy nhập kết quả từ Eta (file đầy đủ có sheet “Chiết tính”).");
@@ -1177,8 +1310,8 @@ function openResourceSummary() {
     <div style="color:#555;margin:6px 0;">Cộng từ hao phí chi tiết của <b>${S.items}</b> công tác, theo khối lượng hiện tại. Vật liệu <b>${formatVND(S.totals.VL)}</b> · Nhân công <b>${formatVND(S.totals.NC)}</b> · Máy <b>${formatVND(S.totals.M)}</b>.</div>
     ${qtoItems.length - S.items > 0 ? `<div style="color:#8a4b00;margin-bottom:4px;">${qtoItems.length - S.items} công tác chưa có hao phí chi tiết nên chưa nằm trong bảng này.</div>` : ""}
     ${RES_SECTIONS.map(sec).join("")}
-    <div style="margin-top:12px;display:flex;gap:8px;"><button data-act="xlsx" style="background:#1a73e8;color:#fff;border:none;border-radius:5px;padding:6px 14px;cursor:pointer;">📥 Xuất Excel</button><button data-act="close" style="padding:6px 12px;cursor:pointer;">Đóng</button></div></div>`;
-  o.addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("[data-act]") : null; if (!b) return; if (b.dataset.act === "close") o.remove(); else if (b.dataset.act === "xlsx") exportResourceSummary(); });
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;"><button data-act="xlsx" style="background:#1a73e8;color:#fff;border:none;border-radius:5px;padding:6px 14px;cursor:pointer;">📥 Xuất Excel</button><button data-act="xel" style="padding:6px 12px;cursor:pointer;" title="Mỗi cấu kiện một nhóm dòng vật tư — chia theo tỉ lệ khối lượng trong công tác">📥 Xuất theo từng cấu kiện (toàn dự án)</button><button data-act="close" style="padding:6px 12px;cursor:pointer;">Đóng</button></div></div>`;
+  o.addEventListener("click", (e) => { const b = e.target.closest ? e.target.closest("[data-act]") : null; if (!b) return; if (b.dataset.act === "close") o.remove(); else if (b.dataset.act === "xlsx") exportResourceSummary(); else if (b.dataset.act === "xel") exportElementResources("all"); });
   document.body.appendChild(o);
 }
 function exportResourceSummary() {
@@ -1207,7 +1340,8 @@ function exportResourceSummary() {
 }
 
 window.QtoEta = { parseNormUnit, etaConvertQuantity, buildEtaSheets, exportQtoForEta, etaNumber, etaNorm, etaColLetter, etaColIndex, etaDetectLayout, etaReadRows, etaMatch, qtoCost, openEtaImport,
-  etaDetectResourceLayout, etaReadResources, etaDetectFullLayout, etaReadFull, etaAttachDetails, qtoResourceLines, qtoResourceSummary, openResourceSummary, exportResourceSummary };   // phục vụ kiểm thử
+  etaDetectResourceLayout, etaReadResources, etaDetectFullLayout, etaReadFull, etaAttachDetails, qtoResourceLines, qtoResourceSummary, openResourceSummary, exportResourceSummary,
+  qtoElementShares, qtoElementNeeds, qtoElementRows, qtoCurrentSelection, qtoSelectElement, renderQtoElementBox, exportElementResources, qtoElementTick };   // phục vụ kiểm thử
 
 function exportQtoPdf() {
   if (qtoItems.length === 0) { alert("Chưa có dữ liệu."); return; }
@@ -1252,3 +1386,4 @@ function exportQtoPdf() {
 }
 
 injectQtoUI();
+setInterval(qtoElementTick, 700);   // cập nhật khung "vật tư theo cấu kiện" khi người dùng đổi lựa chọn trong 3D
