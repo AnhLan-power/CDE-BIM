@@ -640,6 +640,15 @@
 
         <div class="ribbon-group">
           <div class="ribbon-group-buttons">
+            <button class="btn" onclick="toggleModelChecker()" title="Kiểm tra file IFC trước khi nộp thẩm định theo CORENET X Model Checker và IFC+SG">🛡 Model Checker</button>
+          </div>
+          <div class="ribbon-group-label">Thẩm Định</div>
+        </div>
+
+        <div class="ribbon-sep"></div>
+
+        <div class="ribbon-group">
+          <div class="ribbon-group-buttons">
             <button class="btn" id="btnARVisible" title="Xem AR cho TOÀN BỘ cấu kiện đang hiển thị — dùng Cô Lập/Ẩn để thu hẹp khu vực trước khi bấm">🕶️ AR Khu Vực Đang Hiện</button>
           </div>
           <div class="ribbon-group-label">AR</div>
@@ -4038,6 +4047,10 @@ window.debugClashPair = function() {
   <script src="./cde-auth.js"></script>
   <script src="./cde-files.js"></script>
   <script src="./cde-projects.js"></script>
+  <script src="./cde-mc-ifc4-schema.js"></script>
+  <script src="./cde-mc-core.js"></script>
+  <script src="./cde-mc-qc.js"></script>
+  <script src="./cde-model-checker.js"></script>
   <script src="./cde-timeline.js"></script>
   <script src="./cde-sun-analysis.js"></script>
   <script src="./cde-daylight-analysis.js"></script>
